@@ -3,12 +3,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool, closePool } from './db.js';
 
-/**
- * Tiny forward-only migration runner: applies every `migrations/*.sql` in
- * filename order, once, tracked in a `schema_migrations` table. Deliberately
- * minimal — a real service would use a library (node-pg-migrate / Flyway), but
- * for this scope a transparent 20-line runner is easier to read and review.
- */
+// Forward-only runner: applies each migrations/*.sql once, tracked in
+// schema_migrations. A real service would use node-pg-migrate/Flyway; this stays
+// small and transparent for the scope.
 const here = dirname(fileURLToPath(import.meta.url));
 const migrationsDir = join(here, '..', '..', 'migrations');
 

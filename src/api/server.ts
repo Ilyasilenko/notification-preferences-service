@@ -5,31 +5,25 @@ import { minutesToHhmm } from '../domain/quietHours.js';
 import { log } from '../app/logger.js';
 import { evaluateSchema, updatePreferencesSchema } from './validation.js';
 
-/**
- * HTTP boundary. Thin on purpose: validate the request, call the service, shape
- * the response. No business rules here. `service` is injectable so the API tests
- * can run against a real or a fake.
- */
+// HTTP boundary: validate, call the service, shape the response. `service` is
+// injectable so the API tests can run against a real or a fake one.
 export function createServer(service = new PreferencesService()): Express {
   const app = express();
   app.use(express.json());
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
-  // Current effective preferences for a user (defaults + the user's overrides).
   app.get('/users/:id/preferences', asyncHandler(async (req, res) => {
     const view = await service.getPreferences(pathUserId(req));
     res.json(serializeView(view));
   }));
 
-  // Change preferences and/or quiet hours. Idempotent (declarative upsert).
   app.post('/users/:id/preferences', asyncHandler(async (req, res) => {
     const body = updatePreferencesSchema.parse(req.body);
     const view = await service.updatePreferences(pathUserId(req), body);
     res.json(serializeView(view));
   }));
 
-  // Decide whether a notification may be sent.
   app.post('/evaluate', asyncHandler(async (req, res) => {
     const { userId, ...input } = evaluateSchema.parse(req.body);
     const result = await service.evaluate(userId, input);
@@ -54,16 +48,15 @@ function serializeView(view: Awaited<ReturnType<PreferencesService['getPreferenc
   };
 }
 
-// Express types `req.params` as a string dictionary; under
-// noUncheckedIndexedAccess the indexed access is `string | undefined`. For a
-// matched `:id` route the value is always present — narrow it once, here.
+// `req.params` is a string dictionary; under noUncheckedIndexedAccess the index
+// is `string | undefined`. For a matched `:id` route it's always present.
 function pathUserId(req: Request): string {
   const id = req.params.id;
   if (id === undefined) throw new Error('missing :id route param');
   return id;
 }
 
-// Forward async errors into Express's error pipeline (Express 4 doesn't await).
+// Express 4 doesn't await handlers, so route async errors into its error pipe.
 function asyncHandler(fn: (req: Request, res: Response) => Promise<void>) {
   return (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
 }

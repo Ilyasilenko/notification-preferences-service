@@ -47,11 +47,7 @@ CREATE TABLE IF NOT EXISTS global_policies (
   effect            TEXT NOT NULL DEFAULT 'deny' CHECK (effect = 'deny')
 );
 
--- Index for the hot lookup in the evaluate() path.
-CREATE INDEX IF NOT EXISTS idx_global_policies_lookup
-  ON global_policies (notification_type, channel, region);
-
--- ── Seed: sensible defaults ────────────────────────────────────────────────
+-- Seed: sensible defaults.
 INSERT INTO notification_defaults (notification_type, channel, enabled) VALUES
   ('transactional_email', 'email', true),
   ('marketing_email',     'email', false),

@@ -5,9 +5,7 @@ import { log } from './app/logger.js';
 const PORT = Number(process.env.PORT ?? 3000);
 
 async function main(): Promise<void> {
-  // Apply migrations on boot so `docker compose up` gives a ready service.
-  // A larger system would run migrations as a separate step in the deploy
-  // pipeline rather than in-process; for this scope, boot-time is convenient.
+  // Migrate on boot for convenience; a real deploy would run it as a separate step.
   await migrate();
   createServer().listen(PORT, () => log.info('server.started', { port: PORT }));
 }

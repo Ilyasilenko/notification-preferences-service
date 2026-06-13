@@ -1,10 +1,9 @@
-/**
- * Minimal structured logger. Real deployments would swap in pino/winston and
- * ship JSON to a collector; the point here is that key events are logged as
- * structured records (not string concatenation), so they're queryable. The two
- * events the task asks for — preference changes and allow/deny decisions — go
- * through `log.event(...)`.
- */
+// Minimal structured logger. A real deployment would swap in pino and ship JSON
+// to a collector; the point here is that key events (preference changes,
+// allow/deny decisions) are logged as structured records, not concatenated
+// strings, so they're queryable. Metric counters
+// (evaluations_total{decision,reason}, preference_changes_total{...}) would be
+// incremented next to the log sites in preferencesService.ts.
 type Fields = Record<string, unknown>;
 
 function emit(level: 'info' | 'warn' | 'error', event: string, fields: Fields): void {
@@ -18,11 +17,3 @@ export const log = {
   warn: (event: string, fields: Fields = {}) => emit('warn', event, fields),
   error: (event: string, fields: Fields = {}) => emit('error', event, fields),
 };
-
-/*
- * Where metrics would go (left as a note rather than a dependency):
- *   - counter  preference_changes_total{type,channel,enabled}
- *   - counter  evaluations_total{decision,reason}
- *   - histogram evaluate_duration_seconds
- * Increment them next to the two log.event sites in preferencesService.ts.
- */

@@ -1,13 +1,12 @@
 import { z } from 'zod';
 import { CHANNELS, NOTIFICATION_TYPES } from '../domain/types.js';
-import { hhmmToMinutes } from '../domain/quietHours.js';
+import { hhmmToMinutes, isValidTimezone } from '../domain/quietHours.js';
 
-/**
- * Request validators. They're built from the same `as const` tuples the domain
- * types come from, so the wire contract and the types can't drift. Quiet hours
- * are accepted as friendly "HH:MM" strings and transformed to the domain's
- * minutes-from-midnight here, at the boundary.
- */
+// Validators are built from the same `as const` tuples as the domain types, so
+// the wire contract can't drift from them. Quiet hours come in as friendly
+// "HH:MM" strings and are converted to the domain's minutes here, at the edge —
+// including rejecting a bad timezone at write time rather than failing later in
+// evaluate().
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
 export const channelSchema = z.enum(CHANNELS);
 
@@ -24,6 +23,10 @@ export const quietHoursInputSchema = z
     timezone: z.string().min(1),
   })
   .transform((q, ctx) => {
+    if (!isValidTimezone(q.timezone)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `unknown timezone: "${q.timezone}"` });
+      return z.NEVER;
+    }
     try {
       return { startMinute: hhmmToMinutes(q.start), endMinute: hhmmToMinutes(q.end), timezone: q.timezone };
     } catch (e) {

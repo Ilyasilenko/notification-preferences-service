@@ -16,15 +16,10 @@ export interface ResolvedPreference {
   source: PreferenceSource;
 }
 
-const sameKey = (a: PreferenceKey, b: PreferenceKey): boolean =>
-  a.type === b.type && a.channel === b.channel;
+const sameKey = (a: PreferenceKey, b: PreferenceKey): boolean => a.type === b.type && a.channel === b.channel;
 
-/**
- * Effective on/off state for a (type, channel): a user override wins over the
- * default. `undefined` means neither a user override nor a default exists for
- * this key — the caller decides what to do with an unconfigured pair (the
- * evaluate() engine treats it as a conservative deny).
- */
+// User override wins over default. `undefined` means neither exists — evaluate()
+// treats that as a conservative deny.
 export function resolveEnabled(
   key: PreferenceKey,
   userOverrides: Preference[],
@@ -37,11 +32,8 @@ export function resolveEnabled(
   return undefined;
 }
 
-/**
- * The user-facing view of preferences: every default, with the user's override
- * applied on top. This is what `GET /users/:id/preferences` returns, so a new
- * user (no overrides) still sees the full default set.
- */
+// Every default with the user's override applied on top — what GET returns, so a
+// new user (no overrides) still sees the full default set.
 export function effectivePreferences(
   userOverrides: Preference[],
   defaults: Preference[],

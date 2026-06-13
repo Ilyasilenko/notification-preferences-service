@@ -1,15 +1,27 @@
 import pg from 'pg';
 
-/**
- * One shared connection pool. `DATABASE_URL` is the only knob; everything else
- * uses pg's defaults. Exported as a singleton so repositories and tests share
- * the same pool (and so a test can close it cleanly).
- */
-export const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
-export type Queryable = Pick<pg.Pool, 'query'>;
+// Pool and PoolClient both satisfy this, so a repo method can run either on the
+// pool (default) or inside a transaction's client.
+export interface Queryable {
+  query(text: string, params?: unknown[]): Promise<pg.QueryResult>;
+}
+
+export async function withTransaction<T>(fn: (db: Queryable) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
 
 export async function closePool(): Promise<void> {
   await pool.end();
