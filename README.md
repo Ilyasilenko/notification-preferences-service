@@ -1,26 +1,26 @@
 # Notification Preferences Service
 
-Source of truth for whether a given notification may go to a user on a given
-channel. Other modules call `/evaluate` and get back `allow` / `deny` with a
-reason. It weighs the user's own settings, the platform defaults, org policies,
-and quiet hours.
+Единый источник правды о том, можно ли отправить пользователю конкретное
+уведомление по конкретному каналу. Остальные модули зовут `/evaluate` и
+получают `allow` / `deny` с причиной. Сервис учитывает настройки самого
+пользователя, дефолты платформы, глобальные политики и quiet hours.
 
 TypeScript, Node, PostgreSQL, Express.
 
-## Running it
+## Запуск
 
 ```bash
-docker compose up -d --wait db      # or point DATABASE_URL at your own postgres
+docker compose up -d --wait db      # или укажи свой postgres через DATABASE_URL
 npm install
 export DATABASE_URL=postgres://app:app@localhost:5432/notifications
-npm run migrate                     # tables + seeded defaults and one example policy
+npm run migrate                     # таблицы + дефолты и одна примерная политика
 npm run dev                         # http://localhost:3000
 ```
 
-Poke at it:
+Потыкать:
 
 ```bash
-curl localhost:3000/users/u1/preferences          # new user -> defaults
+curl localhost:3000/users/u1/preferences          # новый пользователь -> дефолты
 
 curl -X POST localhost:3000/users/u1/preferences \
   -H 'content-type: application/json' \
@@ -33,24 +33,24 @@ curl -X POST localhost:3000/evaluate -H 'content-type: application/json' -d '{
 # {"decision":"deny","reason":"blocked_by_global_policy"}
 ```
 
-## Tests
+## Тесты
 
 ```bash
-npm run test:domain                 # rules + validation, no database
-DATABASE_URL=... npm test           # everything, incl. the API against real postgres
+npm run test:domain                 # правила + валидация, без базы
+DATABASE_URL=... npm test           # всё, включая API против реального postgres
 ```
 
-The domain tests cover the five scenarios from the brief without a database (the
-engine is pure). The integration tests run the same flows over HTTP + postgres
-and skip themselves if `DATABASE_URL` isn't set.
+Доменные тесты покрывают все пять сценариев из задания без базы (движок чистый).
+Интеграционные гоняют те же сценарии через HTTP + postgres и сами пропускаются,
+если `DATABASE_URL` не задан.
 
-## Endpoints
+## Эндпоинты
 
-- `GET /users/:id/preferences` — effective prefs (defaults + the user's overrides) and quiet hours
-- `POST /users/:id/preferences` — change prefs and/or quiet hours, idempotent
+- `GET /users/:id/preferences` — эффективные настройки (дефолты + оверрайды пользователя) и quiet hours
+- `POST /users/:id/preferences` — изменить настройки и/или quiet hours, идемпотентно
 - `POST /evaluate` — `{userId, notificationType, channel, region, datetime}` → `{decision, reason}`
 
-POST body for preferences (both fields optional):
+Тело POST для настроек (оба поля необязательны):
 
 ```json
 {
@@ -59,56 +59,57 @@ POST body for preferences (both fields optional):
 }
 ```
 
-Deny reasons you can get back: `blocked_by_global_policy`, `disabled_by_user`,
+Возможные причины отказа: `blocked_by_global_policy`, `disabled_by_user`,
 `disabled_by_default`, `no_preference_configured`, `quiet_hours`.
 
-## How it's laid out, and why
+## Как устроено и почему
 
-The whole thing is built around keeping the rules away from the plumbing.
+Вся структура построена вокруг того, чтобы держать правила отдельно от
+инфраструктуры.
 
-`src/domain` is pure: no DB, no HTTP, no clock of its own. The core is
-`evaluate(input, context)`, which returns the decision from a context that's
-already loaded. That's the reason the five scenarios are plain unit tests with
-no mocks. The app layer reads the context out of postgres and hands it in.
+`src/domain` — чистый: без БД, без HTTP, без собственных часов. Ядро —
+`evaluate(input, context)`, возвращает решение по уже загруженному контексту.
+Именно поэтому пять сценариев — обычные юнит-тесты без моков. App-слой читает
+контекст из postgres и передаёт его внутрь.
 
-The order the rules are checked in *is* the business logic, so it sits in one
-function (`domain/evaluate.ts`):
+Порядок проверки правил *и есть* бизнес-логика, поэтому он живёт в одной функции
+(`domain/evaluate.ts`):
 
-1. Global policy. An org-level deny beats any user choice, because you can't let
-   someone opt back into what compliance forbids.
-2. On/off. A user setting beats the default; a pair nobody configured is denied.
-3. Quiet hours, and only for marketing-type notifications, so a 2FA code or a
-   receipt still goes out at night.
+1. Глобальная политика. Org-level deny бьёт любой выбор пользователя: нельзя
+   дать включить то, что запрещено комплаенсом.
+2. Вкл/выкл. Настройка пользователя бьёт дефолт; незаконфигуренная пара — deny.
+3. Quiet hours, и только для маркетинговых типов, чтобы 2FA и чеки доходили
+   ночью.
 
-A few decisions worth calling out:
+Пара решений, которые стоит отметить:
 
-- **Idempotency** falls out of modelling a change as "set this to that" (an
-  upsert to a target state), not a toggle or an append. Turning marketing email
-  off twice ends as one row in the same state; there's a test asserting exactly
-  one row after two identical POSTs. A multi-field update runs in one
-  transaction so it's all-or-nothing.
-- **Quiet hours** are stored as minutes-from-midnight plus an IANA timezone. At
-  check time the instant is converted into the user's zone with luxon, and a
-  window crossing midnight (22:00–08:00, start > end) is handled. The timezone
-  is validated when it's written, so a typo fails the POST instead of a later
-  evaluate.
-- **Types**: `notificationType` and `channel` are `as const` unions, and the zod
-  validators are built from the same arrays, so the request shape can't drift
-  from the types.
+- **Идемпотентность** получается из того, что изменение — это «выставить в
+  значение» (upsert в целевое состояние), а не toggle или append. Выключить
+  маркетинговый email дважды = одна строка в том же состоянии; есть тест, который
+  проверяет ровно одну строку после двух одинаковых POST. Обновление нескольких
+  полей идёт в одной транзакции, то есть всё-или-ничего.
+- **Quiet hours** хранятся как минуты-от-полуночи + IANA-таймзона. На проверке
+  момент переводится в зону пользователя через luxon, окно через полночь
+  (22:00–08:00, start > end) обрабатывается. Таймзона валидируется при записи,
+  так что опечатка валит POST, а не позднее evaluate.
+- **Типы**: `notificationType` и `channel` — это `as const` юнионы, а
+  zod-валидаторы собраны из тех же массивов, так что форма запроса не разъедется
+  с типами.
 
-Four tables (`migrations/001_init.sql`): defaults, user overrides, one
-quiet-hours row per user, and global policies (a NULL column means "any"). A new
-user needs no row anywhere; no override just means defaults apply.
+Четыре таблицы (`migrations/001_init.sql`): дефолты, оверрайды пользователя, одна
+строка quiet hours на пользователя и глобальные политики (NULL в колонке =
+«любой»). Новому пользователю строка нигде не нужна; отсутствие оверрайда
+означает, что применяются дефолты.
 
-Key events are logged as structured JSON: preference changes, and every evaluate
-with its decision and reason. `logger.ts` marks where the metric counters would
-go.
+Ключевые события логируются структурным JSON: изменения настроек и каждый
+evaluate с решением и причиной. В `logger.ts` отмечено, где повесить счётчики
+метрик.
 
-## If I took this further
+## Что добавил бы дальше
 
-- Migrations as a real deploy step with a proper tool and down-migrations, not on boot.
-- Auth: who may read or change whose preferences.
-- An audit log / outbox for changes, so other systems can react and the history is reconstructable.
-- Cache defaults and policies (they barely change), and add a batch evaluate so a sender can resolve a whole recipient list in one call.
-- Richer policies if the org rules need it: priorities, effective-from dates, allow-overrides.
-- Real metrics and tracing at the spots flagged in the logger, plus rate limiting on the public endpoints.
+- Миграции как отдельный шаг деплоя нормальным инструментом с down-миграциями, а не на старте.
+- Авторизацию: кто может читать и менять чьи настройки.
+- Аудит-лог / outbox изменений, чтобы другие системы реагировали и история восстанавливалась.
+- Кэш дефолтов и политик (меняются редко) + батч-evaluate, чтобы отправитель резолвил весь список получателей одним вызовом.
+- Более богатые политики, если правил станет больше: приоритеты, даты «действует с», allow-оверрайды.
+- Реальные метрики и трейсинг в отмеченных в логгере местах + rate limiting на публичных эндпоинтах.
