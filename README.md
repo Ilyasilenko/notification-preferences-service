@@ -1,65 +1,56 @@
 # Notification Preferences Service
 
-A single source of truth for which notifications a user may receive, on which
-channels. Other modules ask it one question — *can I send this?* — and it answers
-`allow` / `deny` with a reason, taking into account the user's choices, the
-platform defaults, org-level policies, and quiet hours.
+Source of truth for whether a given notification may go to a user on a given
+channel. Other modules call `/evaluate` and get back `allow` / `deny` with a
+reason. It weighs the user's own settings, the platform defaults, org policies,
+and quiet hours.
 
-TypeScript · Node.js · PostgreSQL · Express.
+TypeScript, Node, PostgreSQL, Express.
 
-## Run it
+## Running it
 
 ```bash
-# 1. Postgres (docker), or point DATABASE_URL at your own
-docker compose up -d --wait db
-
-# 2. install + migrate + start
+docker compose up -d --wait db      # or point DATABASE_URL at your own postgres
 npm install
 export DATABASE_URL=postgres://app:app@localhost:5432/notifications
-npm run migrate      # creates tables + seeds defaults and one example policy
-npm run dev          # http://localhost:3000  (also runs migrate on boot)
+npm run migrate                     # tables + seeded defaults and one example policy
+npm run dev                         # http://localhost:3000
 ```
 
-Quick check:
+Poke at it:
 
 ```bash
-# new user -> default preferences
-curl localhost:3000/users/u1/preferences
+curl localhost:3000/users/u1/preferences          # new user -> defaults
 
-# user turns marketing email off
 curl -X POST localhost:3000/users/u1/preferences \
   -H 'content-type: application/json' \
   -d '{"changes":[{"type":"marketing_email","channel":"email","enabled":false}]}'
 
-# can we send? (EU marketing SMS is blocked by a seeded global policy)
 curl -X POST localhost:3000/evaluate -H 'content-type: application/json' -d '{
   "userId":"u1","notificationType":"marketing_sms","channel":"sms",
   "region":"EU","datetime":"2026-05-21T21:30:00Z"
 }'
-# -> {"decision":"deny","reason":"blocked_by_global_policy"}
+# {"decision":"deny","reason":"blocked_by_global_policy"}
 ```
 
-## Run the tests
+## Tests
 
 ```bash
-npm run test:domain      # the business rules, pure, no database
-DATABASE_URL=postgres://app:app@localhost:5432/notifications npm test   # + API/DB integration
+npm run test:domain                 # rules + validation, no database
+DATABASE_URL=... npm test           # everything, incl. the API against real postgres
 ```
 
-The domain suite covers all five scenarios from the brief (defaults, user
-overrides, quiet hours, global policies, idempotency) without touching a
-database. The integration suite runs the same behaviours over real HTTP +
-PostgreSQL; it skips automatically if `DATABASE_URL` is unset.
+The domain tests cover the five scenarios from the brief without a database (the
+engine is pure). The integration tests run the same flows over HTTP + postgres
+and skip themselves if `DATABASE_URL` isn't set.
 
-## API
+## Endpoints
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET`  | `/users/:id/preferences` | effective preferences (defaults + the user's overrides) + quiet hours |
-| `POST` | `/users/:id/preferences` | change preferences and/or quiet hours (idempotent) |
-| `POST` | `/evaluate` | decide whether a notification may be sent |
+- `GET /users/:id/preferences` — effective prefs (defaults + the user's overrides) and quiet hours
+- `POST /users/:id/preferences` — change prefs and/or quiet hours, idempotent
+- `POST /evaluate` — `{userId, notificationType, channel, region, datetime}` → `{decision, reason}`
 
-`POST /users/:id/preferences` body (both fields optional):
+POST body for preferences (both fields optional):
 
 ```json
 {
@@ -68,77 +59,56 @@ PostgreSQL; it skips automatically if `DATABASE_URL` is unset.
 }
 ```
 
-`POST /evaluate` → `{ "decision": "allow" | "deny", "reason": "..." }`. Reasons:
-`allowed`, `blocked_by_global_policy`, `disabled_by_user`, `disabled_by_default`,
-`no_preference_configured`, `quiet_hours`.
+Deny reasons you can get back: `blocked_by_global_policy`, `disabled_by_user`,
+`disabled_by_default`, `no_preference_configured`, `quiet_hours`.
 
-## Architecture and key decisions
+## How it's laid out, and why
 
-The code is layered so the rules don't depend on the plumbing. Dependencies
-point inward only:
+The whole thing is built around keeping the rules away from the plumbing.
 
-```
-api (Express, zod)  ->  app (use-cases, logging)  ->  domain (pure rules)
-                                  \-> infrastructure (pg repositories)
-```
+`src/domain` is pure: no DB, no HTTP, no clock of its own. The core is
+`evaluate(input, context)`, which returns the decision from a context that's
+already loaded. That's the reason the five scenarios are plain unit tests with
+no mocks. The app layer reads the context out of postgres and hands it in.
 
-- **`src/domain` is pure** — no DB, no HTTP, no clock of its own. The heart is
-  `evaluate(input, context)`: given the request and a preloaded context, it
-  returns the decision. That's why all five scenarios are plain unit tests with
-  no fixtures or mocks. The app layer loads the context from Postgres and hands
-  it in.
+The order the rules are checked in *is* the business logic, so it sits in one
+function (`domain/evaluate.ts`):
 
-- **Decision precedence is the business rule**, encoded in one place
-  (`domain/evaluate.ts`), most authoritative first:
-  1. **Global policy.** An org-level deny (e.g. "no marketing SMS in the EU")
-     overrides any user choice — a user can't opt back into something
-     compliance forbids.
-  2. **On/off preference.** A user override beats the default. A pair nobody
-     configured is denied conservatively.
-  3. **Quiet hours.** Applied only to non-transactional categories, so receipts
-     and 2FA still go out at night while marketing is held.
+1. Global policy. An org-level deny beats any user choice, because you can't let
+   someone opt back into what compliance forbids.
+2. On/off. A user setting beats the default; a pair nobody configured is denied.
+3. Quiet hours, and only for marketing-type notifications, so a 2FA code or a
+   receipt still goes out at night.
 
-  Each branch returns its own `reason`, so a caller (and the logs) can see why.
+A few decisions worth calling out:
 
-- **Idempotency comes from modelling changes as declarative state.** A change is
-  an UPSERT to a target value, not an increment or an append. Disabling
-  `marketing_email` twice converges to one row in the same state — verified in
-  the integration test (asserts a single row after two identical POSTs).
+- **Idempotency** falls out of modelling a change as "set this to that" (an
+  upsert to a target state), not a toggle or an append. Turning marketing email
+  off twice ends as one row in the same state; there's a test asserting exactly
+  one row after two identical POSTs. A multi-field update runs in one
+  transaction so it's all-or-nothing.
+- **Quiet hours** are stored as minutes-from-midnight plus an IANA timezone. At
+  check time the instant is converted into the user's zone with luxon, and a
+  window crossing midnight (22:00–08:00, start > end) is handled. The timezone
+  is validated when it's written, so a typo fails the POST instead of a later
+  evaluate.
+- **Types**: `notificationType` and `channel` are `as const` unions, and the zod
+  validators are built from the same arrays, so the request shape can't drift
+  from the types.
 
-- **Quiet hours are timezone-correct.** They're stored as minutes-from-midnight
-  plus an IANA timezone; the check converts the evaluation instant into the
-  user's zone with luxon (so DST is the library's problem) and handles windows
-  that wrap past midnight (22:00–08:00 means `start > end`).
+Four tables (`migrations/001_init.sql`): defaults, user overrides, one
+quiet-hours row per user, and global policies (a NULL column means "any"). A new
+user needs no row anywhere; no override just means defaults apply.
 
-- **Typed domain.** `NotificationType` / `Channel` are `as const` unions, and the
-  request validators (zod) are built from the same tuples, so the wire contract
-  and the types can't drift. A type's category (which drives quiet-hours
-  behaviour) is data in one table, not a string-prefix check.
+Key events are logged as structured JSON: preference changes, and every evaluate
+with its decision and reason. `logger.ts` marks where the metric counters would
+go.
 
-- **Data model** (`migrations/001_init.sql`): `notification_defaults`,
-  `user_preferences` (PK `user_id,type,channel`), `user_quiet_hours` (one per
-  user), `global_policies` (NULL column = wildcard). A new user needs no row —
-  absence of an override means defaults apply.
+## If I took this further
 
-- **Observability.** Key events are logged as structured JSON: `preference.changed`,
-  `quiet_hours.changed`, and every `notification.evaluated` with its decision and
-  reason. `src/app/logger.ts` notes exactly where the metric counters
-  (`evaluations_total{decision,reason}`, etc.) would be incremented.
-
-## What I'd add to take this to production
-
-- **Migrations as a deploy step**, not on boot, with a real tool (node-pg-migrate
-  / Flyway) and down-migrations. The boot-time runner here is for convenience.
-- **AuthN/AuthZ** — who may read/change whose preferences (service tokens for
-  module-to-module calls, user identity for self-service).
-- **An audit trail / outbox** for preference changes, so other systems can react
-  and so changes are reconstructable. Pairs naturally with the idempotency model.
-- **Optional idempotency keys** on the change endpoint for at-least-once callers
-  that want a dedup guarantee beyond declarative convergence.
-- **Caching** of defaults and policies (read-mostly, low-cardinality) with
-  invalidation on change, plus a **batch `/evaluate`** so a sender can resolve
-  many recipients in one call.
-- **Richer policies** — priority, effective-from/to windows, allow-overrides — if
-  the org rules grow beyond simple denies.
-- **Metrics + tracing** wired at the sites flagged in the logger, and rate
-  limiting on the public endpoints.
+- Migrations as a real deploy step with a proper tool and down-migrations, not on boot.
+- Auth: who may read or change whose preferences.
+- An audit log / outbox for changes, so other systems can react and the history is reconstructable.
+- Cache defaults and policies (they barely change), and add a batch evaluate so a sender can resolve a whole recipient list in one call.
+- Richer policies if the org rules need it: priorities, effective-from dates, allow-overrides.
+- Real metrics and tracing at the spots flagged in the logger, plus rate limiting on the public endpoints.
