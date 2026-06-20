@@ -7,6 +7,9 @@
 
 TypeScript, Node, PostgreSQL, Express.
 
+Исходное задание — [TASK.md](TASK.md). Почему сделано именно так, с разбором
+выборов и отвергнутых вариантов — [DECISIONS.md](DECISIONS.md).
+
 ## Запуск
 
 ```bash
